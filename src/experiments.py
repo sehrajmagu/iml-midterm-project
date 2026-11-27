@@ -1,7 +1,4 @@
-"""Controlled experiments for Track B. Each one changes one thing from a baseline.
-
-Usage: python3 src/experiments.py {e1,e1_ablation,e2a,e2a_clean,e3}
-"""
+"""Controlled experiments for Track B, each changing one thing from a baseline."""
 import sys
 
 import numpy as np
@@ -23,11 +20,7 @@ PERSON_FEATURES = ["age_years", "numeracy_score", "self_reported_risk_taking"]
 
 
 def theory_features(df):
-    """Add the E1 columns, each computed from that row's presented columns only.
-
-    The probability of the larger outcome is prob_high, because risky_high_inr is always
-    the larger outcome. It is already in RAW_FEATURES, so no duplicate column is added.
-    """
+    """Raw columns plus EV gap and final wealth; prob_high already is P(larger outcome), so it is not duplicated."""
     assert (df["risky_high_inr"] > df["risky_low_inr"]).all(), "prob_high is not P(larger outcome)"
     out = df[RAW_FEATURES].copy()
     out["ev_gap"] = ev_gap(df)
@@ -45,11 +38,7 @@ def gap_features(df):
 
 
 def frame_features(df):
-    """Indicators for the domain x frame cells, with gain x gain_frame as the reference.
-
-    Only four cells exist, so these three columns also represent frame's main effect. A
-    separate frame column would be an exact copy or sum of them.
-    """
+    """Indicators for the domain x frame cells, with gain x gain_frame as the reference."""
     cells = set(zip(df["problem_domain"], df["frame"]))
     assert cells <= VALID_CELLS, f"unexpected domain x frame cells: {cells - VALID_CELLS}"
     out = pd.DataFrame(index=df.index)
@@ -60,11 +49,12 @@ def frame_features(df):
 
 
 def fold_table(folds):
+    """One row of scores per fold."""
     return pd.DataFrame([result["scores"] for result in folds])
 
 
 def print_paired_difference(new, baseline):
-    """Print new minus baseline for each metric, compared on the same validation folds."""
+    """Print new minus baseline for each metric, fold by fold."""
     diff = fold_table(new) - fold_table(baseline)
     for metric in ["auc", "log_loss"]:
         d = diff[metric]
@@ -72,7 +62,7 @@ def print_paired_difference(new, baseline):
 
 
 def run_e1(train):
-    """E1: the logistic baseline with theory features added. Only the features change."""
+    """E1: the logistic baseline with theory features added."""
     baseline = cross_validate_logistic(train, train[RAW_FEATURES].to_numpy())
     folds, runtime_s = timed_logistic(train, theory_features(train).to_numpy())
     print_logistic_folds(folds)
@@ -102,8 +92,8 @@ def run_e1_ablation(train):
     return rows
 
 
-def run_e2a(train):
-    """E2a: add explicit frame information to raw + ev_gap. Only those columns change."""
+def run_e2(train):
+    """E2: add domain x frame indicators to raw + ev_gap."""
     gap = gap_features(train)
     with_frame = pd.concat([gap, frame_features(train)], axis=1)
     baseline = cross_validate_logistic(train, gap.to_numpy())
@@ -113,13 +103,13 @@ def run_e2a(train):
     print("fold 1 coefficients (per SD of each feature):")
     print(pd.Series(folds[0]["model"][-1].coef_[0], index=with_frame.columns).round(4).to_string())
     return [logistic_row(
-        folds, runtime_s, "B09", "E2a", "raw4+ev_gap+domain_x_frame", "src/experiments.py#run_e2a",
+        folds, runtime_s, "B09", "E2", "raw4+ev_gap+domain_x_frame", "src/experiments.py#run_e2",
         notes=("indicators gain x loss_frame / loss x none / mixed x none; no endowment; compare with B07; "
                "also the grouped side of E3"),
     )]
 
 
-def run_e2a_clean(train):
+def run_e2_clean(train):
     """Clean frame test: features that do not change with the frame, with vs without a flag."""
     invariant = theory_features(train)[FRAME_INVARIANT_FEATURES]
     with_flag = invariant.assign(loss_frame=(train["frame"] == "loss_frame").astype(int))
@@ -131,14 +121,14 @@ def run_e2a_clean(train):
     print_logistic_folds(folds)
     print_paired_difference(folds, baseline)
     print("loss_frame coefficient by fold:", [round(result["model"][-1].coef_[0, -1], 4) for result in folds])
-    code_reference = "src/experiments.py#run_e2a_clean"
+    code_reference = "src/experiments.py#run_e2_clean"
     return [
         logistic_row(
-            baseline, baseline_runtime_s, "B10", "E2a-clean", "frame_invariant", code_reference,
+            baseline, baseline_runtime_s, "B10", "E2-clean", "frame_invariant", code_reference,
             notes="frame_invariant = prob_high+ev_gap+wealth; no raw amounts; no frame flag",
         ),
         logistic_row(
-            folds, runtime_s, "B11", "E2a-clean", "frame_invariant+loss_frame", code_reference, notes="compare with B10",
+            folds, runtime_s, "B11", "E2-clean", "frame_invariant+loss_frame", code_reference, notes="compare with B10",
         ),
     ]
 
@@ -149,15 +139,15 @@ def random_row_folds(train):
 
 
 def run_e3(train):
-    """E3: grouped vs random validation on the E2a model. Only the split changes."""
-    e2a = pd.concat([gap_features(train), frame_features(train)], axis=1)
+    """E3: grouped vs random validation on the E2 model."""
+    e2 = pd.concat([gap_features(train), frame_features(train)], axis=1)
     person = "person = age_years+numeracy_score+self_reported_risk_taking"
     random_note = f"row-level KFold shuffle seed {SEED} with row-level inner split"
     # (feature_set, X, grouped run_id or None, grouped notes, random run_id, random notes)
     runs = [
-        ("raw4+ev_gap+domain_x_frame", e2a, None, "",
+        ("raw4+ev_gap+domain_x_frame", e2, None, "",
          "B12", f"{random_note}; grouped counterpart is B09"),
-        ("raw4+ev_gap+domain_x_frame+person", pd.concat([e2a, train[PERSON_FEATURES]], axis=1), "B13", f"diagnostic; {person}",
+        ("raw4+ev_gap+domain_x_frame+person", pd.concat([e2, train[PERSON_FEATURES]], axis=1), "B13", f"diagnostic; {person}",
          "B14", f"diagnostic; {random_note}; grouped counterpart is B13"),
     ]
     rows = []
@@ -175,7 +165,7 @@ def run_e3(train):
         difference = fold_table(random).mean() - fold_table(grouped).mean()
         print(f"random minus grouped: auc={difference['auc']:+.4f} log_loss={difference['log_loss']:+.4f}")
         code_reference = "src/experiments.py#run_e3"
-        # The grouped run on the E2a features repeats B09 exactly, so it is not logged again.
+        # The grouped run on the E2 features repeats B09 exactly, so it is not logged again.
         if grouped_id:
             rows.append(logistic_row(grouped, grouped_runtime_s, grouped_id, "E3", feature_set, code_reference, notes=grouped_notes))
         rows.append(logistic_row(
@@ -186,12 +176,13 @@ def run_e3(train):
 
 
 RUNNERS = {
-    "e1": run_e1, "e1_ablation": run_e1_ablation, "e2a": run_e2a, "e2a_clean": run_e2a_clean,
+    "e1": run_e1, "e1_ablation": run_e1_ablation, "e2": run_e2, "e2_clean": run_e2_clean,
     "e3": run_e3,
 }
 
 
 def main():
+    """Run the experiment named on the command line and log its rows."""
     rows = RUNNERS[sys.argv[1]](load_train())
     for row in rows:
         log_run(row)

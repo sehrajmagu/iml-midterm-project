@@ -1,7 +1,4 @@
-"""Baseline models for Track B, all scored with the same grouped 5-fold protocol.
-
-Usage: python3 src/baselines.py {constant,ev_rule,logistic,lda,svm}
-"""
+"""Baseline models for Track B, scored with grouped 5-fold cross-validation."""
 import csv
 import os
 import sys
@@ -32,7 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent
 TRAIN_PATH = ROOT / "data" / "train.csv"
 RESULTS_PATH = ROOT / "experimental_results.csv"
 
-# Exactly the columns of the course's experimental_results_template.csv, in its order.
+# Columns of the course's results template, in its order.
 RESULT_COLUMNS = [
     "run_id", "track", "experiment", "model", "feature_set", "validation_scheme", "n_folds", "seed",
     "hyperparameters", "primary_metric_name", "primary_metric_mean", "primary_metric_sd",
@@ -43,12 +40,14 @@ GRID_LABEL = f"grid {C_GRID[0]}-{C_GRID[-1]}"
 
 
 def load_train():
-    # realised_payout_inr is paid after the choice, so it is removed on load.
+    """Load train.csv without the payout column."""
+    # realised_payout_inr is paid after the choice, so using it would leak the label.
     return pd.read_csv(TRAIN_PATH).drop(columns=["realised_payout_inr"])
 
 
 def grouped_folds(train):
     """Yield (train_idx, val_idx), keeping each participant inside a single fold."""
+    # Test participants never appear in training, so validation must hold out whole people.
     cv = GroupKFold(n_splits=N_SPLITS)
     for train_idx, val_idx in cv.split(train, train[TARGET], groups=train[GROUP]):
         overlap = set(train[GROUP].iloc[train_idx]) & set(train[GROUP].iloc[val_idx])
@@ -67,11 +66,7 @@ def score_fold(y_true, p):
 
 def summarise(run_id, experiment, model, feature_set, fold_scores, hyperparameters, code_reference, runtime_s,
               notes="", threshold=f"p>={THRESHOLD}", validation_scheme=f"GroupKFold{N_SPLITS}"):
-    """Turn per-fold scores into one results row (mean and SD across folds).
-
-    AUC is the primary metric and log-loss the secondary. Accuracy has no column in the
-    template, so it goes at the start of the notes with its threshold.
-    """
+    """Turn per-fold scores into one results row; accuracy has no template column, so it goes in the notes."""
     scores = pd.DataFrame(fold_scores)
     mean = lambda metric: float(round(scores[metric].mean(), 4))
     sd = lambda metric: float(round(scores[metric].std(), 4))
@@ -88,10 +83,7 @@ def summarise(run_id, experiment, model, feature_set, fold_scores, hyperparamete
 
 
 def log_run(row):
-    """Write one row to experimental_results.csv, replacing any earlier row with the same run_id.
-
-    Rows are kept sorted by run_id, so re-running a step leaves one row per run.
-    """
+    """Write one row to experimental_results.csv, replacing any earlier row with the same run_id."""
     rows = []
     if RESULTS_PATH.exists():
         with open(RESULTS_PATH, newline="") as f:
@@ -129,21 +121,13 @@ def run_constant(train):
 
 
 def ev_gap(df):
-    """Expected value of the risky option minus the sure amount, in rupees.
-
-    The endowment is added to both options, so it cancels. Rounding removes floating-point
-    noise, so problems with equal expected values stay exactly tied.
-    """
+    """Risky EV minus the sure amount, rounded so problems with equal EVs stay exactly tied."""
     risky_ev = df["prob_high"] * df["risky_high_inr"] + (1 - df["prob_high"]) * df["risky_low_inr"]
     return (risky_ev - df["sure_amount_inr"]).round(6).to_numpy()
 
 
 def run_ev_rule(train):
-    """Transparent benchmark: rank decisions by EV gap; nothing is learned for the AUC.
-
-    The gap is in rupees, so log-loss needs a mapping to probabilities. That mapping is a
-    one-feature logistic fit on the training folds only.
-    """
+    """Rank decisions by EV gap; log-loss uses a logistic mapping fitted on the training folds."""
     y = train[TARGET].to_numpy()
     gap = ev_gap(train)
     X = gap.reshape(-1, 1)
@@ -167,15 +151,13 @@ def run_ev_rule(train):
 
 
 def make_logistic(C):
+    """Scaled L2 logistic regression."""
+    # Scaling sits inside the pipeline so it is fitted on the training fold only.
     return make_pipeline(StandardScaler(), LogisticRegression(C=C, max_iter=2000))
 
 
 def choose_C(X, y, groups, make_model=make_logistic):
-    """Pick C using only the outer training data, holding out whole participants.
-
-    C_GRID runs from strongest to weakest regularisation, and a later C must beat the
-    current best to replace it, so a tie keeps the stronger regularisation.
-    """
+    """Pick C on a participant-grouped inner split; a tie keeps the stronger regularisation."""
     splitter = GroupShuffleSplit(n_splits=1, test_size=INNER_VAL_SHARE, random_state=SEED)
     fit_idx, val_idx = next(splitter.split(X, y, groups=groups))
     assert not set(groups[fit_idx]) & set(groups[val_idx]), "inner split shares a participant"
@@ -189,11 +171,7 @@ def choose_C(X, y, groups, make_model=make_logistic):
 
 
 def cross_validate_logistic(train, X, splits=None, inner_groups=None):
-    """Run the logistic protocol on feature matrix X. Returns one dict per outer fold.
-
-    By default both the outer folds and the inner split are grouped by participant.
-    E3 passes its own splits and inner_groups to replace them.
-    """
+    """Run the logistic protocol on X and return one dict per outer fold."""
     y = train[TARGET].to_numpy()
     groups = train[GROUP].to_numpy() if inner_groups is None else inner_groups
     folds = []
@@ -206,6 +184,7 @@ def cross_validate_logistic(train, X, splits=None, inner_groups=None):
 
 
 def print_logistic_folds(folds):
+    """Print each fold's chosen C and scores."""
     for fold, result in enumerate(folds, start=1):
         s = result["scores"]
         print(f"fold {fold}: C={result['C']} inner_auc={result['inner_auc']:.4f} auc={s['auc']:.4f} log_loss={s['log_loss']:.4f} accuracy={s['accuracy']:.4f}")
@@ -237,7 +216,7 @@ def run_logistic(train):
 
 
 def run_lda(train):
-    """LDA on the presented gamble attributes: Gaussian classes with a shared covariance."""
+    """LDA on the presented gamble attributes."""
     X = train[RAW_FEATURES].to_numpy()
     y = train[TARGET].to_numpy()
     start = time.perf_counter()
@@ -255,6 +234,7 @@ def run_lda(train):
 
 
 def make_svm(C):
+    """Scaled linear SVM."""
     return make_pipeline(StandardScaler(), SVC(kernel="linear", C=C))
 
 
@@ -266,11 +246,7 @@ def fit_score_mapping(X, y, groups, C):
 
 
 def run_svm(train):
-    """Linear SVM on the presented gamble attributes.
-
-    AUC and accuracy use the SVM's own score. Log-loss needs probabilities, which an SVM
-    does not produce, so it uses a logistic mapping learned inside the training folds.
-    """
+    """Linear SVM on the presented gamble attributes; log-loss uses a logistic mapping of its scores."""
     X = train[RAW_FEATURES].to_numpy()
     y = train[TARGET].to_numpy()
     groups = train[GROUP].to_numpy()
@@ -302,12 +278,14 @@ RUNNERS = {
 
 
 def print_rows(rows):
+    """Print the main columns of the given results rows."""
     columns = ["run_id", "experiment", "feature_set", "validation_scheme", "primary_metric_mean", "primary_metric_sd",
                "secondary_metric_mean", "secondary_metric_sd", "runtime_s"]
     print(pd.DataFrame(rows)[columns].to_string(index=False))
 
 
 def main():
+    """Run the baseline named on the command line and log it."""
     row = RUNNERS[sys.argv[1]](load_train())
     log_run(row)
     print_rows([row])

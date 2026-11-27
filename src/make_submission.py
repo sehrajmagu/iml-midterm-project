@@ -1,10 +1,4 @@
-"""Rebuild the final prediction file from scratch: choose C, refit on all training data, predict test once.
-
-Usage: python3 src/make_submission.py
-
-The final model is E2a, chosen by grouped-CV results among the candidates E1 and E2a. No Kaggle
-score is used. The folds and the solver have no random step; SEED is recorded in the results row.
-"""
+"""Choose C for the final E2 model by grouped CV, refit on all training data and predict test.csv once."""
 import time
 
 import numpy as np
@@ -25,16 +19,12 @@ FORBIDDEN_TEST_COLUMNS = [TARGET, "realised_payout_inr"]
 
 
 def final_features(df):
-    """The E2a features: raw columns + ev_gap + domain x frame indicators."""
+    """The E2 features: raw columns + ev_gap + domain x frame indicators."""
     return pd.concat([gap_features(df), frame_features(df)], axis=1)
 
 
 def choose_final_C(train, X):
-    """Score every C on the same grouped folds and keep the highest mean AUC.
-
-    C_GRID runs from strongest to weakest regularisation, so an exact tie keeps the stronger one.
-    Returns the chosen C, its per-fold scores, and a table of all the grid's results.
-    """
+    """Keep the C with the highest mean grouped-CV AUC; a tie keeps the stronger regularisation."""
     y = train[TARGET].to_numpy()
     splits = list(grouped_folds(train))
     results, best_C, best_scores, best_auc = [], None, None, -np.inf
@@ -77,7 +67,7 @@ def build_submission(test, sample, p):
 
 
 def log_final(fold_scores, C, runtime_s):
-    """Log the fixed-C CV row as B15. log_run replaces an earlier B15, so rebuilding adds no duplicate."""
+    """Log the final model's CV scores as run B15."""
     log_run(summarise(
         "B15", "final", "logistic_l2", "raw4+ev_gap+domain_x_frame", fold_scores, f"C={C}",
         "src/make_submission.py#choose_final_C", runtime_s,
@@ -87,6 +77,7 @@ def log_final(fold_scores, C, runtime_s):
 
 
 def main():
+    """Build and write predictions/submission.csv."""
     train = load_train()
     test = pd.read_csv(TEST_PATH)
     sample = pd.read_csv(SAMPLE_PATH)
@@ -104,6 +95,7 @@ def main():
     print("final model coefficients (per SD of each feature):")
     print(pd.Series(model[-1].coef_[0], index=X.columns).round(4).to_string())
 
+    # The only prediction on test.csv, made after the model is fixed by CV alone.
     p = model.predict_proba(final_features(test).to_numpy())[:, 1]
     submission = build_submission(test, sample, p)
     OUTPUT_PATH.parent.mkdir(exist_ok=True)

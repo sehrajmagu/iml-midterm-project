@@ -1,10 +1,4 @@
-"""Error analysis and calibration for the final model, on training data only.
-
-Usage: python3 src/error_analysis.py
-
-Every probability here is out-of-fold: it comes from a model that did not train on that
-participant. test.csv is never read. Figures go to figures/ and tables to results/error_analysis/.
-"""
+"""Error analysis and calibration of the final model from out-of-fold predictions; test.csv is never read."""
 import matplotlib
 
 matplotlib.use("Agg")
@@ -46,7 +40,7 @@ def out_of_fold(train):
 
 
 def subgroup_row(df, label):
-    """Score one subgroup in each fold, then report mean and SD across folds, as in the CV runs."""
+    """Score one subgroup in each fold and report the mean and SD across folds."""
     scores = pd.DataFrame([score_fold(d[TARGET], d["p"]) for _, d in df.groupby("fold")])
     return {
         "group": label, "rows": len(df), "participants": df[GROUP].nunique(),
@@ -58,6 +52,7 @@ def subgroup_row(df, label):
 
 
 def subgroup_table(df):
+    """Scores by domain, frame, session type and time pressure."""
     gain = df[df["problem_domain"] == "gain"]
     rows = [subgroup_row(df, "all rows")]
     rows += [subgroup_row(d, f"domain: {k}") for k, d in df.groupby("problem_domain")]
@@ -68,7 +63,7 @@ def subgroup_table(df):
 
 
 def participant_table(df):
-    """One row per participant, sorted hardest first. Ties in accuracy are broken by log-loss."""
+    """One row per participant, sorted hardest first."""
     rows = []
     for person, d in df.groupby(GROUP):
         both_classes = d[TARGET].nunique() == 2
@@ -103,6 +98,7 @@ def bin_table(df):
 
 
 def wilson_interval(rate, n, z=1.96):
+    """Wilson score interval for a proportion."""
     denominator = 1 + z ** 2 / n
     centre = (rate + z ** 2 / (2 * n)) / denominator
     half = z * np.sqrt(rate * (1 - rate) / n + z ** 2 / (4 * n ** 2)) / denominator
@@ -116,14 +112,14 @@ def expected_calibration_error(df):
 
 
 def calibration_slope(df):
-    """Regress the choice on the logit of p. Perfect calibration gives slope 1, intercept 0."""
+    """Slope and intercept from regressing the choice on the logit of p."""
     logit = np.log(df["p"] / (1 - df["p"])).to_numpy().reshape(-1, 1)
     fit = LogisticRegression(penalty=None, max_iter=2000).fit(logit, df[TARGET])
     return fit.coef_[0, 0], fit.intercept_[0]
 
 
 def bootstrap_ece(df):
-    """Resample whole participants, because rows from one person are correlated."""
+    """95% bootstrap intervals for ECE, resampling whole participants because their rows are correlated."""
     rng = np.random.default_rng(SEED)
     by_person = {person: d for person, d in df.groupby(GROUP)}
     people = list(by_person)
@@ -140,6 +136,7 @@ def bootstrap_ece(df):
 
 
 def style_axis(ax):
+    """Apply the shared plot style."""
     ax.set_facecolor(SURFACE)
     ax.grid(True, color=GRID, linewidth=0.8)
     ax.set_axisbelow(True)
@@ -151,6 +148,7 @@ def style_axis(ax):
 
 
 def draw_reliability(top, bottom, df, color, title):
+    """Draw a reliability curve above a histogram of bin counts."""
     table = bin_table(df)
     filled = table.dropna(subset=["observed"])
     top.plot([0, 1], [0, 1], color=MUTED, linewidth=1, linestyle="--", label="Perfect calibration")
@@ -175,6 +173,7 @@ def draw_reliability(top, bottom, df, color, title):
 
 
 def plot_calibration(df, path):
+    """Save the reliability diagram for all rows."""
     fig, (top, bottom) = plt.subplots(2, 1, figsize=(5.6, 7), height_ratios=[4, 1], sharex=True, facecolor=SURFACE)
     draw_reliability(top, bottom, df, BLUE, f"All out-of-fold predictions (ECE {expected_calibration_error(df):.3f})")
     top.legend(frameon=False, loc="upper left", labelcolor=MUTED, fontsize=9)
@@ -184,6 +183,7 @@ def plot_calibration(df, path):
 
 
 def plot_calibration_by_session(df, path):
+    """Save reliability diagrams for paid and hypothetical sessions side by side."""
     fig, axes = plt.subplots(2, 2, figsize=(10, 7), height_ratios=[4, 1], sharex=True, sharey="row", facecolor=SURFACE)
     for col, (session, color) in enumerate([("paid", BLUE), ("hypothetical", ORANGE)]):
         d = df[df["session_type"] == session]
@@ -196,7 +196,7 @@ def plot_calibration_by_session(df, path):
 
 
 def plot_auc_by_domain(df, path):
-    """One small dot per fold and a larger dot for each domain's mean across folds."""
+    """Save a dot plot of out-of-fold AUC by problem domain."""
     per_fold = {
         domain: [roc_auc_score(f[TARGET], f["p"]) for _, f in d.groupby("fold")]
         for domain, d in df.groupby("problem_domain")
@@ -225,12 +225,12 @@ def plot_auc_by_domain(df, path):
 
 
 def confident_rows(df):
-    """Add each row's direction, whether it was wrong, and its loss. Keeps confident rows only."""
+    """Keep rows with p > 0.8 or p < 0.2 and mark which were wrong."""
     confident = df[(df["p"] > CONFIDENT_HIGH) | (df["p"] < CONFIDENT_LOW)].copy()
     confident["direction"] = np.where(confident["p"] > CONFIDENT_HIGH, "p>0.8", "p<0.2")
     confident["wrong"] = (confident["p"] > 0.5).astype(int) != confident[TARGET]
     confident["row_loss"] = -np.log(np.where(confident[TARGET] == 1, confident["p"], 1 - confident["p"]))
-    # The person's risky rate on their other 39 decisions, so this row's own label is left out.
+    # Leave this row's own label out of the person's risky rate.
     totals = df.groupby(GROUP)[TARGET].agg(["sum", "count"])
     person = confident[GROUP].map(totals["sum"]) - confident[TARGET]
     confident["person_rate_others"] = person / (confident[GROUP].map(totals["count"]) - 1)
@@ -239,7 +239,7 @@ def confident_rows(df):
 
 
 def confident_summary(confident):
-    """Compare wrong with right rows inside each direction, so the direction itself is held fixed."""
+    """Compare wrong with right confident rows within each direction."""
     columns = ["abs_ev_gap", "person_rate_others", "numeracy_score", "self_reported_risk_taking",
                "age_years", "time_pressure", "response_time_ms", "trial_index", "prob_high"]
     rows = []
@@ -255,6 +255,7 @@ def confident_summary(confident):
 
 
 def main():
+    """Write the error-analysis tables and figures."""
     FIGURES.mkdir(exist_ok=True)
     TABLES.mkdir(parents=True, exist_ok=True)
     pd.set_option("display.width", 240, "display.max_columns", 40)

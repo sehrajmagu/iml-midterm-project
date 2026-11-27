@@ -1,78 +1,87 @@
-# IML 2026 Track B — Simulated Risky Choice
+# Sehraj Magu — IML Midterm Project, Track B
 
-> **SIMULATED DATA.** Every row was produced by a documented computer simulation written for
-> CS-3410 / MAT-3211-1 *Introduction to Machine Learning* (Ashoka University, Monsoon 2026).
-> No row is a decision made by a real person, and no human participants were involved. Do not
-> cite these data as evidence about human behaviour.
+> Individual submission for CS-3410 / MAT-3211-1, Ashoka University.
+> The dataset is **simulated**; see the track's Kaggle page.
 
-## Task
-Predict whether a decision-maker chooses the **risky** option over the **sure** option. Study
-whether framing and context features improve prediction, and whether models generalise to
-**people they have never seen**.
+| Field | Value |
+|---|---|
+| Student | Sehraj Magu, 1020241206 |
+| Kaggle username | sehrajmagu |
+| Track | B: Behavioural Economics |
+| Team (leaderboard only) | make_no_mistakes |
+| Research question | Do theory-motivated features (EV gap, final wealth, probability of the larger outcome, domain x frame interaction) improve a regularised logistic regression's ranking of risky choices for unseen participants? |
 
-| File | Rows | Contents |
-|---|---:|---|
-| `train.csv` | 8,400 | 210 simulated participants × 40 decisions, with `chose_risky` |
-| `test.csv` | 3,600 | 90 **different** simulated participants × 40 decisions, features only |
-| `sample_submission.csv` | 3,600 | `decision_id,chose_risky` (predicted probability in [0, 1]) |
+## 1. Environment
+- Python 3.9.6; operating system macOS 26.6.2 (arm64).
+- Install: `python3 -m pip install -r requirements.txt` (every version pinned, including transitive dependencies).
+- Hardware used and approximate runtime: MacBook Air, Apple M5 (10 cores), 16 GB RAM, CPU only; the full
+  rebuild takes about 67 seconds.
 
-Primary metric: **ROC-AUC** of the predicted probability (organiser choice; see the course guide).
+## 2. Data
+Download `train.csv`, `test.csv` and `sample_submission.csv` from
+<https://www.kaggle.com/datasets/samarjeetsinghmalik/iml2026-track-b-simulated-risky-choice> into `data/`.
+Do not commit the data if the course asks you not to.
 
-## Data dictionary
+## 3. Reproduce everything
+```bash
+python3 run_all.py --seed 0
+```
+This regenerates every table and figure in the report, `experimental_results.csv` and
+`predictions/submission.csv`. It runs the five baselines, the five experiments, the final model and
+the error analysis in order, and also writes `figures/` and `results/error_analysis/`.
 
-| Column | Type | Unit | Description | Available when predicting? |
-|---|---|---|---|---|
-| `decision_id` | id | — | Random identifier | yes (do not use as a feature) |
-| `participant_id` | category | — | Simulated participant (test participants never appear in train) | yes |
-| `trial_index` | int | — | Position of the decision in the session (1–40) | yes |
-| `session_type` | category | — | `paid` (one decision paid out) or `hypothetical` | yes |
-| `age_years` | int | years | Simulated age | yes |
-| `numeracy_score` | int | 0–8 | Simulated numeracy test score | yes |
-| `self_reported_risk_taking` | int | 1–10 | Simulated questionnaire item | yes |
-| `problem_domain` | category | — | `gain`, `loss`, or `mixed` (wins and losses) | yes |
-| `frame` | category | — | `gain_frame` / `loss_frame` (gain problems only) or `none` | yes |
-| `time_pressure` | 0/1 | — | Decision made under a countdown | yes |
-| `endowment_inr` | float | ₹ | Amount received before the choice | yes |
-| `prob_high` | float | — | Probability of the risky option's first outcome | yes |
-| `risky_high_inr` | float | ₹ | Risky outcome with probability `prob_high`, **as presented** | yes |
-| `risky_low_inr` | float | ₹ | Risky outcome with probability `1 - prob_high`, as presented | yes |
-| `sure_amount_inr` | float | ₹ | Sure option, as presented (0 for mixed problems = reject the gamble) | yes |
-| `response_time_ms` | float | ms | Time taken to choose | yes (recorded with the choice; justify if used) |
-| `realised_payout_inr` | float | ₹ | What the participant was paid **after** choosing (paid sessions; train only) | **no** |
-| `chose_risky` | target | 0/1 | 1 if the risky option was chosen (train only) | target |
+## 4. Map from report to code
+| Report item | Produced by |
+|---|---|
+| Table 1 | `experimental_results.csv`, written by `src/baselines.py` (runs B01–B05) and `src/experiments.py` (runs B06–B14) |
+| Figure 1 | `figures/calibration.png` and `figures/auc_by_domain.png`, from `src/error_analysis.py` (`plot_calibration`, `plot_auc_by_domain`) |
+| Prediction file | `predictions/submission.csv`, from `src/make_submission.py` (also logs run B15) |
+| Other error-analysis outputs | `figures/calibration_by_session.png` and `results/error_analysis/*.csv`, from `src/error_analysis.py` |
 
-Final wealth after a choice is `endowment_inr` + the presented outcome. In a **loss frame** the
-same final-wealth problem as a gain-frame problem is shown as deductions from a larger
-endowment.
+## 5. Seeds and determinism
+- One seed controls every random step. `run_all.py --seed` sets the `IML_SEED` environment variable,
+  and `src/baselines.py` reads it into `SEED` (default 0). The seed is recorded in each row of
+  `experimental_results.csv`.
+- `SEED` is used for the inner grouped split that chooses C (`GroupShuffleSplit`), the shuffled
+  row-level `KFold` in experiment E3, and the participant bootstrap (1000 resamples) in
+  `src/error_analysis.py`.
+- `GroupKFold` and the model fits (lbfgs logistic regression, LDA, linear SVM) have no random step.
+- Remaining non-determinism: only the `runtime_s` column changes between runs. A clean rebuild
+  reproduced every other cell of `experimental_results.csv`, and `predictions/submission.csv`
+  byte for byte.
+- Hidden warnings: on this machine (macOS arm64, NumPy 2.0.2), NumPy's matrix multiply raises
+  `RuntimeWarning: divide by zero / overflow / invalid value encountered in matmul` thousands of
+  times during scikit-learn fits. `run_all.py` hides only these three messages; all other warnings
+  still appear. They do not affect the results: refitting the models with an independent Newton
+  solver gave the same log-loss to within about 0.00001, and the outputs are identical with and
+  without the filter. Running a script in `src/` directly does not apply the filter.
 
-## How the data were simulated (summary)
-Choices follow cumulative prospect theory (Tversky and Kahneman, 1992). Each participant has
-their own curvature, loss aversion and probability-weighting parameters, centred on published
-median estimates. Some simulated participants partly adopt the presented frame as their
-reference point (Tversky and Kahneman, 1981). Choices are noisy through a logit rule whose noise
-depends on numeracy, payment and time pressure, and each participant has an idiosyncratic
-preference for risk. Exact parameter distributions are withheld.
+## 6. Methods used
+All models are classical methods taught in lectures (guide, Table 3). No neural networks, deep
+learning, pretrained or foundation models are used.
 
-## Known pitfalls (by design)
-* Rows from the same participant are correlated. A random row-level split puts the same person
-  in both training and validation data and overstates performance on new people.
-* `realised_payout_inr` is determined by the choice itself. Using it is leakage.
-* Expected value alone cannot see the frame, because both frames have identical expected final
-  wealth.
+| Method | Where used | Lecture |
+|---|---|---|
+| Constant (prior) predictor, `DummyClassifier` | Baseline B01 | Trivial baseline required by the guide |
+| Expected-value rule (no training) | Baseline B02 | Benchmark from the course starter notebook |
+| L2-regularised logistic regression | Baseline B03, experiments E1–E3, final model (B15) | Logistic regression |
+| Linear discriminant analysis | Baseline B04 | Discriminant functions and Fisher's LDA; probabilistic generative classifiers |
+| Linear support vector machine | Baseline B05 | Support vector machines |
 
-Licence: CC BY 4.0. Citation: *IML 2026 Track B simulated risky-choice dataset, Ashoka University (simulated)*.
-Kaggle URL: **To be announced.**
+Every model is a scikit-learn pipeline of `StandardScaler` and the model, fitted on training folds
+only. Validation is 5-fold `GroupKFold` by participant, and C is chosen inside each training fold.
 
-## Reproducing the results
+## 7. Sources and adapted code
+- scikit-learn 1.6.1 (models, pipelines, cross-validation, metrics)
+- pandas 2.3.3 (data handling)
+- NumPy 2.0.2 (numerical arrays)
+- matplotlib 3.9.4 (figures)
+- Course starter notebook `track_b_starter.ipynb` (dropping `realised_payout_inr`, grouped
+  validation, the constant and expected-value baselines, and the submission format checks)
 
-Install the pinned environment with `python3 -m pip install -r requirements.txt`, then run
-`python3 run_all.py` (optionally `--seed 0`). It regenerates `experimental_results.csv`,
-`predictions/submission.csv`, `figures/` and `results/error_analysis/` in about 70 seconds.
+## 8. Declaration
+I confirm that this submission is my own individual work and that I can explain every part of it.
 
-**Hidden warnings.** On the development machine (macOS arm64, NumPy 2.0.2), NumPy's matrix
-multiply raises `RuntimeWarning: divide by zero / overflow / invalid value encountered in matmul`
-thousands of times during scikit-learn fits. `run_all.py` hides only these three messages so the
-output is readable; all other warnings still appear. They do not affect the results: refitting the
-models with an independent Newton solver gave the same log-loss to within about 0.00001, and the
-outputs are identical with and without the filter. The cause was not identified. Running a script
-in `src/` directly does not apply the filter, so the warnings appear there.
+## Generative AI use
+Claude Code was used for writing and debugging parts of the Python code. Claude (chat) was used to explain certain
+concepts (GroupKFold, ROC-AUC) and edit draft language of the report text, which I take responsibility for.
